@@ -1,0 +1,86 @@
+# mmd-preflight — MMD + Ray-MMD 渲前静态安检器
+
+> Offline Static Preflight Checker for Native MikuMikuDance (PMM / EMM / PMX / VMD) & Ray-MMD Projects
+
+一个**零第三方 Python 依赖**的离线静态检查工具。把原生 MMD 工程文件夹、`.pmm` 或 `.emm` 拖进去，不用打开 MMD 就能在几秒内扫出**贴图/FX 失效路径、MME 漏绑与 PMM/EMM 对象不一致、Ray-MMD 抗锯齿/阴影宏误配、舞台材质大面积默认 `material_2.0.fx`、PMX 准标准骨与日文表情缺失、VMD 前 30 帧未预热、音频开头静音与音画帧数漂移**等常见翻车点，并输出 `preflight_report.md` 与结构化 `preflight_report.json`。
+
+## 解决什么痛点
+
+做原生 MMD + Ray-MMD 渲染前，最折磨人的就是挂机渲了几小时才发现工程本身有暗伤：
+- 换了文件夹或发给别人后，PMM / EMM / PMX / 文本 `.x` / `.fx` 里藏着失效的绝对或相对路径，贴图变白或模型黑块。
+- 忘了改 `ray.conf` 里的 `AA_QUALITY`（开渲时还开着预览 `0`）、阴影或主光宏被条件编译分支盖掉。
+- 舞台几十个材质槽全挂着原版默认 `material_2.0.fx` 没区分材质，或者 `ALBEDO_MAP_APPLY_SCALE` / 压光参数没配对。
+- 模型缺少 `上半身2`、`グルーブ`、`左腕捩` 等 13 项常用准标准骨或 `まばたき` / `あいうえお` 日文表情导致动作/口型失效。
+- VMD 动作在 `F0–29` 剧烈起跳没留物理预热帧，或者 BGM 开头藏了一段静音导致动作和音乐差拍。
+
+## 检查范围一览
+
+| 模块 | 离线检查内容 |
+| --- | --- |
+| **外部依赖路径** | 解析 PMM 0002 模型/附件/媒体字段、EMM 对象与通道、PMX 贴图表、文本 `.x` 贴图、FX 的 `#include` / `ResourceName` / `DefaultEffect`，逐项定位失效路径与行号 |
+| **PMM / EMM 一致性** | 自动比对 PMM 与同名 EMM 里的 PMX 列表差异，兼容 UTF-8、CP932 / Shift-JIS、GBK、UTF-16 多种日文/中文编码 |
+| **Ray-MMD 配置** | 沿当前工程实际引用的 Ray 入口展开条件宏，记录 `AA_QUALITY`、`SSAO_QUALITY`、`SSDO_QUALITY`、`SHADOW_QUALITY`、`MAIN_LIGHT_ENABLE` 等真实生效值与源码行号 |
+| **舞台材质检查** | 统计 PMX 材质槽显式/继承覆盖率；当原版 `material_2.0.fx` 占比超过 80% 时在严格度 2/3 自动阻断，并提示检查材质分组、透明槽与贴图尺寸 |
+| **PMX 模型与 VMD 动作** | 核查 13 项准标准骨与 9 项常用日文表情覆盖率；统计 VMD 骨骼/表情/镜头末帧时长，并检测 `F0–29` 是否存在无预热的剧烈位移/旋转 |
+| **音频与音画对齐** | （可选，需本机 FFmpeg/FFprobe）读取 WAV/MP3/FLAC/OGG 采样率、时长、开头静音（`−50 dBFS` 连续 `≥20 ms`），并与 VMD / PMM 跨度比对 |
+| **可选角色基线对账** | 传入 `--baseline-dir` 时，可跨工程比对同一模型在 Main / MaterialMap / OutlineMap / SSAOMap 等通道上的 EMM 绑定与 PMX 材质槽顺序差异 |
+
+## 输出报告示例
+
+运行后会生成可读的 `preflight_report.md` 和可供脚本消费的 `preflight_report.json`：
+
+```markdown
+# MMD + Ray 渲前静态安检
+
+**🔴 阻断 4　🟡 警告 2　🟢 通过 1**　⚪ 记录 3
+
+## 🔴 阻断（4）
+- **失效路径** · `demo.emm` · main pmd1 L11 · 相对路径 · missing_shader.fx
+- **预览 Ray 抗锯齿关闭** · `ray.conf` · demo.emm · AA 定义 L1；AA_QUALITY=0、SSAO_QUALITY=2、SHADOW_QUALITY=3
+
+## 🟡 警告（2）
+- **音频时长、采样率与起点** · `bgm.wav` · 2.250000 s，48,000 Hz，2 声道；开头静音 0.250042 s（−50 dBFS，连续 ≥20 ms）
+```
+
+## 环境要求与安装
+
+- **Python 3.12+**（纯标准库，**无需 `pip install` 任何第三方包**）
+- **可选**：音频检查功能需要本机已安装 `ffmpeg` / `ffprobe`（加入系统 `PATH`，或通过环境变量 `FFMPEG_BIN` / `FFPROBE_BIN` 指定）；未安装时不影响 PMM/EMM/PMX/VMD/Ray 检查。
+
+```bash
+git clone https://github.com/Elaistra/mmd-preflight.git
+cd mmd-preflight
+```
+
+## 快速上手
+
+### 1. Windows 直接拖拽
+
+直接把你的 MMD 项目文件夹、`.pmm` 或 `.emm` 文件拖到 `mmd_preflight.cmd` 图标上即可运行，报告默认输出到项目同级的 `_preflight/` 目录（不会污染原工程）。
+
+### 2. 命令行运行
+
+```bash
+# 检查整个 MMD 工程目录（默认严格度级别 2）
+python mmd_preflight.py "./my_mmd_project"
+
+# 指定单个 PMM/EMM 文件、严格度级别与输出目录
+python mmd_preflight.py "./my_mmd_project/scene_final.pmm" --gate 3 --out "./preflight_out"
+
+# 可选：指定角色封版基线目录，跨工程比对 EMM 通道与材质槽差异
+python mmd_preflight.py "./my_mmd_project" --baseline-dir "./character_baselines"
+```
+
+### 退出码
+
+- `0`：无阻断项（可能含需人工复核的警告）
+- `1`：存在阻断项（如失效路径、终渲级 `AA_QUALITY=0`、舞台超 80% 裸挂默认材质等）
+- `2`：参数或执行错误
+
+## 覆盖边界说明
+
+本工具只做**离线静态文件解析**，不启动 MMD 渲染进程。贴图烘焙假光、穿模极值、接地悬空、透明排序、镜头观感与音画卡点手感仍需在 MMD 内预览或通过成片复核。
+
+## 维护说明
+
+个人自用顺手整理的小工具，业余随缘维护，不保证及时回复 Issue，欢迎直接提 PR 一起改进。基于 [MIT License](LICENSE) 开源。

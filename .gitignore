@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+_preflight/
+_selftest/
+.preflight-*
+.DS_Store
+Thumbs.db
