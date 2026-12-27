@@ -58,6 +58,10 @@ cd mmd-preflight
 
 直接把你的 MMD 项目文件夹、`.pmm` 或 `.emm` 文件拖到 `mmd_preflight.cmd` 图标上即可运行，报告默认输出到项目同级的 `_preflight/` 目录（不会污染原工程）。
 
+默认位置只更新同一目标未改动的成对报告。Markdown 末尾的生成标记用于核对整份 JSON，即使只在 JSON 里加了备注也会保留。遇到其他工程、缺件、手改稿、没有标记的旧版报告或正在写入的位置，工具会在 `_preflight/` 里另选带路径摘要的子目录。多份工程同时检查也会各自占用独立位置。实际路径见终端最后两行。
+
+显式指定 `--out` 会直接更新指定目录里的同名报告，输出必须位于工程与基线目录之外。需要并行运行时请为不同任务指定不同的 `--out`，或使用默认位置。
+
 ### 2. 命令行运行
 
 ```bash
@@ -67,9 +71,16 @@ python mmd_preflight.py "./my_mmd_project"
 # 指定单个 PMM/EMM 文件、严格度级别与输出目录
 python mmd_preflight.py "./my_mmd_project/scene_final.pmm" --gate 3 --out "./preflight_out"
 
+# 只检查当前场景及其同名配对文件引用的素材，忽略未引用的备用动作和音频
+python mmd_preflight.py "./my_mmd_project/scene_final.pmm" --referenced-only
+
 # 可选：指定角色封版基线目录，跨工程比对 EMM 通道与材质槽差异
 python mmd_preflight.py "./my_mmd_project" --baseline-dir "./character_baselines"
 ```
+
+默认检查会纳入项目中的独立 VMD 和音频，检查目录时还会查看未引用的 PMX。加上 `--referenced-only` 后，单文件模式只查同名 PMM/EMM 及其引用，跳过项目递归扫描。目录模式仍查目录中的所有场景，包括归档的 PMM/EMM，每条音频只与同场景明确引用的动作比较。只想查当前版本时，请指定具体的 PMM 或 EMM。
+
+引用失效仍会报告。未保留独立文件路径的动作、未引用的音频与备用模型不在该模式的检查范围内，不能据此确认它们可用。报告会标明检查范围，JSON 中可查看 `referenced_only` 和每个场景的 `audio`、`vmd` 路径。
 
 ### 退出码
 
