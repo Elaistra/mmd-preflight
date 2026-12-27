@@ -2,8 +2,11 @@
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
+import hashlib
+from itertools import count
 import json
 import math
 import ntpath
@@ -1427,7 +1430,7 @@ def inspect_scenes(report, pairs):
     accessories = set()
     for pmm_path, emm_path in pairs:
         scene = dict(pmm=str(pmm_path) if pmm_path else None, emm=str(emm_path) if emm_path else None,
-                     version_gate=scope_state(pmm_path or emm_path), audio=[])
+                     version_gate=scope_state(pmm_path or emm_path), audio=[], vmd=[])
         report.data["scenes"].append(scene)
         emm = None
         scene_models = {}
@@ -1458,6 +1461,8 @@ def inspect_scenes(report, pairs):
                                 scene["audio"].append(str(path))
                         elif suffix == ".vmd":
                             all_vmd.add(path)
+                            if str(path) not in scene["vmd"]:
+                                scene["vmd"].append(str(path))
                         elif suffix in EFFECTS:
                             effects.add(path)
                             if is_ray_entry(path):
@@ -1517,6 +1522,8 @@ def inspect_scenes(report, pairs):
                                 scene["audio"].append(str(path))
                         elif suffix == ".vmd":
                             all_vmd.add(path)
+                            if str(path) not in scene["vmd"]:
+                                scene["vmd"].append(str(path))
                 if not any(effect_channel(section) for section in emm.sections):
                     report.add("warn", "emm_channels", "EMM 缺少效果通道", emm.path)
             except (OSError, ValueError) as exc:
@@ -1535,9 +1542,14 @@ def inspect_scenes(report, pairs):
     return contexts, all_models, all_audio, all_vmd, accessories
 
 
-def audit(target, root, gate, baseline_dir=None, check_project_docs=False):
+def audit(target, root, gate, baseline_dir=None, check_project_docs=False, referenced_only=False):
     report = Report(target, root, gate)
-    inventory = set(project_files(root, {".pmm", ".emm", ".pmx", ".vmd"} | AUDIO))
+    report.data["referenced_only"] = referenced_only
+    if referenced_only:
+        # 单文件由 emms_and_pmms 直接找同名搭档，目录也只枚举场景入口。
+        inventory = set(project_files(root, {".pmm", ".emm"})) if target.is_dir() else set()
+    else:
+        inventory = set(project_files(root, {".pmm", ".emm", ".pmx", ".vmd"} | AUDIO))
     pairs = emms_and_pmms(target, sorted(inventory))
     if not pairs:
         report.add("block", "project_files", "未发现 PMM 或 EMM 工程文件", target)
@@ -1590,14 +1602,22 @@ def audit(target, root, gate, baseline_dir=None, check_project_docs=False):
                    f"{len(refs) - missing}/{len(refs)} 项可解析，包含 PMM、EMM、FX、模型贴图与文本 X 的可读引用。",
                    checked=len(refs), unresolved=missing)
     motions = {path: motion for path in sorted(all_vmd) if (motion := check_motion(report, path))}
+    pmm_scenes = [scene for scene, *_ in contexts if "pmm_data" in scene]
     for path in sorted(all_audio):
         if main_audio and path not in main_audio:
             report.add("info", "audio_scope", "项目内备用音频候选", path)
-        check_audio(report, path, motions, [context[0] for context in contexts if "pmm_data" in context[0]])
+        candidates = motions
+        if referenced_only:
+            # 同一音频可能被多个场景共享，只比较至少有一场共同引用的动作。
+            shared = {vmd for scene, *_ in contexts if str(path) in scene["audio"] for vmd in scene["vmd"]}
+            candidates = {p: motion for p, motion in motions.items() if str(p) in shared}
+        check_audio(report, path, candidates, pmm_scenes)
     if not all_vmd:
-        report.add("info", "vmd_missing", "未发现独立 VMD 文件", target, "PMM 内嵌动画另有记录。")
+        title = "未解析到已引用的独立 VMD，未核验独立动作" if referenced_only else "未发现独立 VMD 文件"
+        report.add("info", "vmd_missing", title, target, "PMM 内嵌动画另有记录。" if pmm_scenes else "")
     if not all_audio:
-        report.add("info", "audio_missing", "未发现可读音频文件", target)
+        title = "未解析到已引用的音频，未核验音频" if referenced_only else "未发现可读音频文件"
+        report.add("info", "audio_missing", title, target)
     return report
 
 
@@ -1619,6 +1639,9 @@ def markdown(data):
              f"- 检查级别 {data['gate']}，工程组 {len(data['scenes'])}，"
              "目录模式按文件名标记识别历史阶段。", "",
              "通过表示对应静态检查通过。接地、物理试播、透明排序与音画节拍仍需结合预览复核。", ""]
+    if data.get("referenced_only"):
+        lines.extend(["**仅检查场景引用**（--referenced-only） · 未引用的独立模型、VMD 和音频均未核验。"
+                      "音频只与同一场景明确引用的动作比较，未记录路径的素材需另行确认。", ""])
     for level, heading in LEVELS.items():
         lines.extend([f"## {heading}（{counts[level]}）", ""])
         for item in (finding for finding in findings if finding["level"] == level):
@@ -1649,6 +1672,8 @@ def markdown(data):
                         lines.append(f"  - {label} · " + "、".join(map(md_code, evidence[key])))
         lines.append("")
     status = "暂缓开渲" if counts["block"] else "待复核警告" if counts["warn"] else "静态检查通过"
+    if data.get("referenced_only") and not counts["block"] and not counts["warn"]:
+        status = "已检查的引用未见阻断，未覆盖项仍需复核"
     lines.extend(["## 渲前静态自检摘要", "",
                   f"- 工程 {md_code(data['target'])}｜检查级别 {data['gate']}｜{status}",
                   f"- 结果 阻断 {counts['block']} / 警告 {counts['warn']} / 通过 {counts['pass']}。"])
@@ -1662,17 +1687,84 @@ def markdown(data):
     return "\n".join(lines)
 
 
+def report_page(data, index_bytes):
+    # JSON 里的自定义字段未必出现在 Markdown 中，按实际写入的完整字节核对。
+    digest = hashlib.sha256(index_bytes).hexdigest()
+    return (markdown(data) + f"\n<!-- mmd-preflight v1 json-sha256={digest} -->\n").encode("utf-8")
+
+
+def reusable_report(output, target):
+    """默认路径只允许空位或同一目标的一对完整报告，残缺、改写或未知内容留在原地。"""
+    index = output / "preflight_report.json"
+    page = output / "preflight_report.md"
+    if any(p.is_symlink() or p.is_junction() for p in (index, page)):
+        return False
+    if not index.exists() and not page.exists():
+        return True
+    if not index.is_file() or not page.is_file():
+        return False
+    try:
+        index_bytes = index.read_bytes()
+        data = json.loads(index_bytes)
+        return (isinstance(data, dict) and data.get("schema_version") == 1 and data.get("target") == str(target)
+                and page.read_bytes() == report_page(data, index_bytes))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return False
+
+
+def checked_output(path, root, baseline_dir, automatic=False):
+    if not local_path(path):
+        raise ValueError("输出目录必须为本地路径。")
+    if automatic and (path.is_symlink() or path.is_junction()):
+        raise ValueError(f"默认报告目录不能是链接，请用 --out 指定其他位置：{path}")
+    output = path.resolve()
+    if not local_path(output) or output.is_relative_to(root) or (
+        baseline_dir is not None and output.is_relative_to(baseline_dir)
+    ):
+        raise ValueError("报告必须写到工程与基线目录之外。")
+    return output
+
+
+@contextmanager
+def default_report_directory(target, root, baseline_dir):
+    base = checked_output(root.parent / "_preflight", root, baseline_dir, automatic=True)
+    if base.exists() and not base.is_dir():
+        raise ValueError(f"默认报告目录被文件占用，请用 --out 指定其他位置：{base}")
+    token = hashlib.sha256(os.path.normcase(str(target)).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    for number in count(0):
+        candidate = base
+        if number:
+            suffix = "" if number == 1 else f"_{number}"
+            candidate = checked_output(base / f"{target.name[:80]}_{token}{suffix}", root, baseline_dir,
+                                       automatic=True)
+        if candidate.exists() and not candidate.is_dir():
+            continue
+        candidate.mkdir(parents=True, exist_ok=True)
+        # 先独占目录再判断归属，直到两份报告都写完。其他进程的占位一律绕开。
+        reservation = candidate / ".preflight-writing"
+        try:
+            reservation.mkdir()
+        except FileExistsError:
+            continue
+        try:
+            if reusable_report(candidate, target):
+                yield candidate
+                return
+        finally:
+            reservation.rmdir()
+
+
 def save_reports(report, output):
     data = report.data
     tally = Counter(item["level"] for item in data["findings"])
     data["summary"] = {key: tally[key] for key in LEVELS}
-    docs = {"preflight_report.md": markdown(data),
-            "preflight_report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"}
+    index = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    docs = {"preflight_report.md": report_page(data, index), "preflight_report.json": index}
     output.mkdir(parents=True, exist_ok=True)
     staged = []
     try:
         for name, contents in docs.items():
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=output,
+            with tempfile.NamedTemporaryFile(mode="wb", dir=output,
                                              prefix=".preflight-", delete=False) as file:
                 staged.append((Path(file.name), output / name))
                 file.write(contents)
@@ -1691,6 +1783,7 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, help="报告输出目录，默认项目同级 _preflight")
     parser.add_argument("--baseline-dir", type=Path, default=None, help="可选：角色封版基线 EMM 目录，用于跨工程比对材质绑定差异")
     parser.add_argument("--check-docs", action="store_true", help="可选：检查项目目录中的 README.md / 借物表.md")
+    parser.add_argument("--referenced-only", action="store_true", help="只检查场景引用的模型、动作和音频，目录模式仍枚举所有 PMM/EMM")
     args = parser.parse_args(argv)
     try:
         if not local_path(args.target):
@@ -1705,22 +1798,21 @@ def main(argv=None):
             if not local_path(args.baseline_dir):
                 parser.error("基线目录必须为本地路径。")
             baseline_dir = args.baseline_dir.resolve(strict=True)
-            if not baseline_dir.is_dir():
-                parser.error("基线路径必须是目录。")
-        raw_output = args.out or (root.parent / "_preflight")
-        if not local_path(raw_output):
-            parser.error("输出目录必须为本地路径。")
-        output = raw_output.resolve()
-        if not local_path(output) or output.is_relative_to(root) or (
-            baseline_dir is not None and output.is_relative_to(baseline_dir)
-        ):
-            parser.error("报告必须写到工程与基线目录之外。")
-        report = audit(target, root, args.gate, baseline_dir=baseline_dir, check_project_docs=args.check_docs)
-        counts = save_reports(report, output)
-    except (OSError, ValueError) as exc:
+            if not local_path(baseline_dir) or not baseline_dir.is_dir():
+                parser.error("基线路径必须是本地目录。")
+        output = checked_output(args.out, root, baseline_dir) if args.out else None
+        report = audit(target, root, args.gate, baseline_dir=baseline_dir, check_project_docs=args.check_docs,
+                       referenced_only=args.referenced_only)
+        if output is not None:
+            counts = save_reports(report, output)
+        else:
+            with default_report_directory(target, root, baseline_dir) as output:
+                counts = save_reports(report, output)
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"安检执行失败：{exc}", file=sys.stderr)
         return 2
-    print(f"级别 {args.gate} · 阻断 {counts['block']} / 警告 {counts['warn']} / 通过 {counts['pass']}")
+    scope = "仅检查场景引用 · " if args.referenced_only else ""
+    print(f"{scope}级别 {args.gate} · 阻断 {counts['block']} / 警告 {counts['warn']} / 通过 {counts['pass']}")
     print(output / "preflight_report.md")
     print(output / "preflight_report.json")
     return int(bool(counts["block"]))

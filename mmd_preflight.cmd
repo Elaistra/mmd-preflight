@@ -31,5 +31,5 @@ exit /b 2
 
 :usage
 echo Drag a project folder, .pmm, or .emm file onto this script, or run:
-echo   mmd_preflight.cmd TARGET [--gate 0^|1^|2^|3] [--out FOLDER] [--baseline-dir FOLDER]
+echo   mmd_preflight.cmd TARGET [--referenced-only] [--gate 0^|1^|2^|3] [--out FOLDER] [--baseline-dir FOLDER]
 exit /b 2
