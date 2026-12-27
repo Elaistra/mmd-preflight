@@ -73,6 +73,8 @@ python mmd_preflight.py "./my_mmd_project" --baseline-dir "./character_baselines
 
 ### 退出码
 
+Windows 下可将 `PREFLIGHT_PYTHON` 设为指定 Python 解释器的完整路径。启动脚本会返回与 Python 命令相同的退出码。
+
 - `0`：无阻断项（可能含需人工复核的警告）
 - `1`：存在阻断项（如失效路径、终渲级 `AA_QUALITY=0`、舞台超 80% 裸挂默认材质等）
 - `2`：参数或执行错误
