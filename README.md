@@ -56,7 +56,9 @@ cd mmd-preflight
 
 ### 1. Windows 直接拖拽
 
-直接把你的 MMD 项目文件夹、`.pmm` 或 `.emm` 文件拖到 `mmd_preflight.cmd` 图标上即可运行，报告默认输出到项目同级的 `_preflight/` 目录（不会污染原工程）。
+把一个 MMD 项目文件夹、`.pmm` 或 `.emm` 文件拖到 `mmd_preflight_drop.cmd`。窗口会保留检查结果和报告路径，按任意键关闭。默认报告写到项目同级的 `_preflight/` 目录。终端和自动化脚本继续用 `mmd_preflight.cmd`，不会等待按键。两个启动器和 `mmd_preflight.py` 请放在同一目录。
+
+如果路径里有 `%NAME%` 这类字样，`cmd.exe` 可能先把它替换成环境变量值。请在 PowerShell 中直接运行 `python .\mmd_preflight.py '.\%NAME%\场景.pmm'`。
 
 默认位置只更新同一目标未改动的成对报告。Markdown 末尾的生成标记用于核对整份 JSON，即使只在 JSON 里加了备注也会保留。遇到其他工程、缺件、手改稿、没有标记的旧版报告或正在写入的位置，工具会在 `_preflight/` 里另选带路径摘要的子目录。多份工程同时检查也会各自占用独立位置。实际路径见终端最后两行。
 
